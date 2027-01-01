@@ -1,4 +1,6 @@
-# Stream evaluation protocol
+# Incremental stream evaluation protocol
+
+For the separate window reconstruction see [Method](METHOD.md).
 
 Run from a checkout with the dependencies installed. All commands below use the CPU. The two built-in datasets need no network access. Choose a new directory for each comparison. On machines with many cores, set OMP_NUM_THREADS and OPENBLAS_NUM_THREADS to 1 before starting Python to reduce small-batch overhead.
 
@@ -39,6 +41,6 @@ Using scikit-learn load_digits in supplied order, seed 42, 177 initial rows and 
 
 ## Scope and comparability
 
-The public runner selects K by recent accuracy and distance thresholds, adjusts a single store's acceptance radius per client and aggregates through a central store. The paper describes entropy-guided selection, multi-scale prototypes, Bayesian inference and dynamic topology. Mapping these to the original equations, preprocessing, hyperparameters, random seeds and evaluation protocol requires the authors' experiment materials. Keep these results separate from published benchmarks.
+The incremental runner selects K by recent accuracy and distance thresholds, adjusts a single store's acceptance radius per client and aggregates through a central store. The paper describes entropy-guided selection, multi-scale prototypes, Bayesian inference and dynamic topology. Mapping these to the original equations, preprocessing, hyperparameters, random seeds and evaluation protocol requires the authors' experiment materials. Keep these results separate from published benchmarks.
 
 The previous code skipped the first post-initialization record, truncated longer streams, repeatedly applied elapsed decay, and used uncertainty weights in baseline mode. Comparisons across revisions require rerunning every mode. Record the Git revision alongside each experiment.

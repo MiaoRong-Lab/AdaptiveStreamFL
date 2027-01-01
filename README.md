@@ -7,15 +7,17 @@ Research software accompanying the following article
 > *Expert Systems with Applications*, 299, 129882, 2026.  
 > DOI: [10.1016/j.eswa.2025.129882](https://doi.org/10.1016/j.eswa.2025.129882)
 
-This Python package simulates federated classification on dynamic data streams.
-It supports local micro-clusters, adaptive neighbour counts, variable update
-radii, distance-based uncertainty feedback and client prototype aggregation.
+This Python package simulates federated classification on data streams.
 
-## Scope
+- [Window experiments](docs/METHOD.md) implement entropy-guided K selection,
+  four-scale prototypes, quality filtering and Bayesian client weighting.
+  Run `python -m adaptivestreamfl.paper --out results/first` after installation.
+  The [Occupancy experiments](docs/occupancy.csv) show a gap to Table 3.
+- [Incremental experiments](docs/REPRODUCIBILITY.md) keep the previous CLI
+  with corrected stream accounting, adaptive radii and distance heuristics.
 
-This is an independent implementation. The current public policies use
-distance and accuracy heuristics. See the [evaluation protocol and method
-boundaries](docs/REPRODUCIBILITY.md) before comparing results with the paper.
+Both are independent implementations. They use different prediction schedules.
+The published experiment results have not been reproduced.
 
 The project is released under the MIT License. FedStream is cited as related
 research and as a baseline context; this repository does not include FedStream

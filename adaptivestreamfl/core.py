@@ -177,8 +177,7 @@ def run_stream(
     return global_store
 
 
-def run(run_type: str, args) -> MicroClusterStore:
-    """Load data, initialize clients, and run the requested mode."""
+def input_array(args):
     expected = args.features if args.features is not None else DATASET_FEATURES.get(args.dataset)
     if args.dataset == "demo":
         rng = np.random.default_rng(args.seed)
@@ -195,13 +194,24 @@ def run(run_type: str, args) -> MicroClusterStore:
     feature_count = raw.shape[1] - 1
     if expected is not None and feature_count != expected:
         raise ValueError(f"Expected {expected} features, found {feature_count}")
-    metadata = {
-        "dataset": args.dataset, "rows": len(raw), "features": feature_count,
+    return raw
+
+
+def provenance(raw, args):
+    return {
+        "dataset": args.dataset, "rows": len(raw), "features": raw.shape[1] - 1,
         "array_sha256": hashlib.sha256(np.ascontiguousarray(raw, dtype="<f8")).hexdigest(),
-        "parameters": {k: v for k, v in vars(args).items() if k not in ("data_dir", "output_dir")},
+        "parameters": {k: v for k, v in vars(args).items() if k not in ("data_dir", "output_dir", "out")},
         "versions": {"python": platform.python_version(), "numpy": np.__version__,
                      "pandas": pd.__version__, "scikit-learn": sklearn.__version__},
     }
+
+
+def run(run_type: str, args) -> MicroClusterStore:
+    """Load data, initialize clients, and run the requested mode."""
+    raw = input_array(args)
+    feature_count = raw.shape[1] - 1
+    metadata = provenance(raw, args)
     data = normalize_labels(raw)
     clients_data, _ = stream_client_data(data, num_clients=args.clients)
     stream_data, proto_data = client_pro_streams(clients_data, init_percent=args.percent_init)
