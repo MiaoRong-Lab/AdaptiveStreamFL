@@ -12,6 +12,7 @@ authors:
     given-names: "Dunwei"
   - family-names: "Yang"
     given-names: "Shengxiang"
+repository-code: "https://github.com/MiaoRong-Lab/AdaptiveStreamFL"
 preferred-citation:
   type: article
   title: "AdaptiveStreamFL: A Bayesian-enhanced multi-scale federated learning framework for dynamic data streams with uncertainty quantification"
