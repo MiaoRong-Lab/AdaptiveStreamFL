@@ -27,6 +27,7 @@ class MicroCluster:
     weight: float
     last_update: int = 0
     reliability: float = 1.0
+    last_decay: int = 0
 
     @classmethod
     def from_points(cls, points: np.ndarray, label: int, timestamp: int = 0) -> "MicroCluster":
@@ -64,7 +65,8 @@ class MicroCluster:
         self.reliability += 1.0
 
     def decay(self, current_time: int, decay_rate: float) -> None:
-        age = max(0, current_time - self.last_update)
+        age = max(0, current_time - max(self.last_update, self.last_decay))
+        self.last_decay = max(current_time, self.last_decay)
         self.reliability *= 2 ** (-decay_rate * age)
 
     def copy(self) -> "MicroCluster":
@@ -75,6 +77,7 @@ class MicroCluster:
             weight=float(self.weight),
             last_update=int(self.last_update),
             reliability=float(self.reliability),
+            last_decay=self.last_decay,
         )
 
 
@@ -82,6 +85,8 @@ class MicroClusterStore:
     """A mutable collection of labelled micro-clusters."""
 
     def __init__(self, feature_count: int, max_clusters: int = 200, decay_rate: float = 0.0):
+        if max_clusters < 1 or feature_count < 1 or decay_rate < 0:
+            raise ValueError("Store dimensions and capacity must be positive, decay nonnegative")
         self.feature_count = int(feature_count)
         self.max_clusters = int(max_clusters)
         self.decay_rate = float(decay_rate)
@@ -205,6 +210,7 @@ class MicroClusterStore:
             weight=first.weight + second.weight,
             last_update=max(first.last_update, second.last_update),
             reliability=max(first.reliability, second.reliability),
+            last_decay=max(first.last_decay, second.last_decay),
         )
         for index in sorted(best_pair, reverse=True):
             self.clusters.pop(index)

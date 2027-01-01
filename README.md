@@ -1,21 +1,21 @@
 # AdaptiveStreamFL
 
-Reference implementation for:
+Research software accompanying the following article
 
 > Xiong, T.; Zhang, C.; Rong, M.; Gong, D. W.; Yang, S. X.  
 > **AdaptiveStreamFL: A Bayesian-enhanced multi-scale federated learning framework for dynamic data streams with uncertainty quantification.**  
 > *Expert Systems with Applications*, 299, 129882, 2026.  
 > DOI: [10.1016/j.eswa.2025.129882](https://doi.org/10.1016/j.eswa.2025.129882)
 
-AdaptiveStreamFL extends prototype-based federated stream learning with adaptive
-K-neighbor selection, multi-scale prototype learning, uncertainty-aware
-aggregation, and uncertainty-aware decision mechanisms for dynamic data streams.
+This Python package simulates federated classification on dynamic data streams.
+It supports local micro-clusters, adaptive neighbour counts, variable update
+radii, distance-based uncertainty feedback and client prototype aggregation.
 
-## Repository Status
+## Scope
 
-This repository provides an independent reference implementation of the
-AdaptiveStreamFL paper code. The implementation is organized as a Python package
-with a backward-compatible command-line wrapper.
+This is an independent implementation. The current public policies use
+distance and accuracy heuristics. See the [evaluation protocol and method
+boundaries](docs/REPRODUCIBILITY.md) before comparing results with the paper.
 
 The project is released under the MIT License. FedStream is cited as related
 research and as a baseline context; this repository does not include FedStream
@@ -40,7 +40,31 @@ pip install -e .
 The dependency file is intentionally named `requirements.txt`, following the
 standard Python convention.
 
+## First run without downloads
+
+```bash
+python -m adaptivestreamfl --dataset demo --clients 3 --local_init 2 --max_mc 20 --global_mc 40 --reporting_interval 25
+```
+
+Expect 60 initial and 541 evaluated rows. Look under `results/fed/` for the
+per-client CSV and JSON metrics. Use `--dataset digits64` to stream the real
+handwritten digits packaged with scikit-learn. For paired runs across seeds
+and four component presets, follow the [worked example](docs/REPRODUCIBILITY.md).
+
 ## Data
+
+Prepare ordered numeric tables (no header, label last) or an extracted
+Occupancy Detection training file. The converter refuses to overwrite data.
+
+```bash
+python -m adaptivestreamfl.prepare covtype.data --output dataset/covtype.npy
+python -m adaptivestreamfl.prepare --occupancy datatraining.txt --output dataset/occupancy.npy
+```
+
+The converter preserves input order and applies no scaling. Use a separate
+preprocessing pipeline for categorical or ARFF data. Set `--features` for a
+different feature count after encoding.
+
 
 Prepared datasets are expected as `.npy` files whose last column is the class
 label.
@@ -105,7 +129,7 @@ Run the built-in smoke tests:
 python -m unittest discover -s tests
 ```
 
-The tests create a tiny synthetic dataset in a temporary directory and verify
+The smoke tests create a tiny synthetic dataset in a temporary directory and verify
 that both the FedStream baseline mode and AdaptiveStreamFL mode produce result
 CSVs.
 
@@ -116,6 +140,8 @@ AdaptiveStreamFL.py                  Backward-compatible CLI wrapper
 adaptivestreamfl/adaptive.py         AdaptiveStreamFL adaptive components
 adaptivestreamfl/cli.py              Command-line argument handling
 adaptivestreamfl/core.py             Main training runner
+adaptivestreamfl/compare.py          Paired multi-seed comparisons
+adaptivestreamfl/prepare.py          Numeric and occupancy data conversion
 adaptivestreamfl/data.py             Dataset loading and stream partitioning
 adaptivestreamfl/microcluster.py     Micro-cluster data structure
 adaptivestreamfl/runtime.py          Runtime constants and small utilities

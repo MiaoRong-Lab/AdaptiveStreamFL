@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import platform
 import socket
+
 from collections import deque
 from pathlib import Path
 from typing import Dict, Iterable
 
 import numpy as np
 import pandas as pd
+import sklearn
 
 from .adaptive import (
     AdaptiveConfig,
     AdaptivePrototypeLearner,
     PrototypeAggregator,
-    combine_stores,
     mean_or_default,
 )
 from .cli import apply_component_mode, args_parser
@@ -78,6 +82,7 @@ def run_stream(
     reporting_interval: int,
     config: AdaptiveConfig,
     run_type: str,
+    metadata=None,
 ) -> MicroClusterStore:
     """Run one federated stream pass and write step-level accuracy CSVs."""
     learner = AdaptivePrototypeLearner(config)
@@ -86,16 +91,23 @@ def run_stream(
     hostname = socket.gethostname()
 
     client_ids = list(stream_data.keys())
-    max_steps = min((len(stream_data[client_id]) for client_id in client_ids), default=0)
+    if not client_ids or any(len(rows) == 0 for rows in stream_data.values()):
+        raise ValueError("Each client needs evaluation samples")
+    max_steps = max((len(stream_data[client_id]) for client_id in client_ids), default=0)
     correct_counts = {client_id: 0 for client_id in client_ids}
     recent_correct = {client_id: deque(maxlen=100) for client_id in client_ids}
     recent_uncertainty = {client_id: deque(maxlen=100) for client_id in client_ids}
     accuracy_rows: list[list[float]] = []
 
+    client_scores: Dict[str, tuple[float, float]] = {}
+    seen = dict.fromkeys(client_ids, 0)
+    uncertainty_sum = dict.fromkeys(client_ids, 0.0)
     for step_index in range(max_steps):
-        client_scores: Dict[str, tuple[float, float]] = {}
 
         for client_id in client_ids:
+            if step_index >= len(stream_data[client_id]):
+                continue
+            seen[client_id] += 1
             sample = stream_data[client_id][step_index]
             features = sample[:feature_count]
             label = int(sample[feature_count])
@@ -104,49 +116,59 @@ def run_stream(
             local_acc = recent_accuracy(recent_correct[client_id])
             local_uncertainty = mean_or_default(recent_uncertainty[client_id], default=0.0)
 
-            if run_type == "AdaptiveStreamFL" and config.adaptive_mode:
-                prediction_store = combine_stores(
-                    feature_count,
-                    local_store,
-                    global_store if len(global_store) else None,
-                    max_clusters=max_clusters + global_max_clusters,
-                )
-                k_value = learner.select_k(local_acc, local_uncertainty, len(prediction_store))
-                radius_multiplier = learner.radius_multiplier(local_acc, local_uncertainty)
-            else:
-                prediction_store = local_store if not len(global_store) else combine_stores(
-                    feature_count,
-                    local_store,
-                    global_store,
-                    max_clusters=max_clusters + global_max_clusters,
-                )
-                k_value = 1
-                radius_multiplier = 1.0
+            # Read-only view: prediction never modifies cluster statistics.
+            prediction_store = MicroClusterStore(feature_count, max_clusters + global_max_clusters)
+            prediction_store.clusters = local_store.clusters + global_store.clusters
+            k_value = learner.select_k(local_acc, local_uncertainty, len(prediction_store))
+            radius_multiplier = learner.radius_multiplier(local_acc, local_uncertainty)
 
             prediction, uncertainty = prediction_store.predict(features, k=k_value)
             is_correct = int(prediction == label)
             correct_counts[client_id] += is_correct
             recent_correct[client_id].append(is_correct)
-            recent_uncertainty[client_id].append(uncertainty)
+            uncertainty_sum[client_id] += uncertainty
+            if config.enable_uncertainty_quantification:
+                recent_uncertainty[client_id].append(uncertainty)
             learner.remember_uncertainty(uncertainty)
 
             local_store.learn(features, label, timestamp=step_index, radius_multiplier=radius_multiplier)
             local_store.decay_reliability(current_time=step_index)
 
-            cumulative_accuracy = correct_counts[client_id] / float(step_index + 1)
+            cumulative_accuracy = correct_counts[client_id] / seen[client_id]
             client_scores[client_id] = (cumulative_accuracy, uncertainty)
 
         if (step_index + 1) % max(1, reporting_interval) == 0 or step_index + 1 == max_steps:
             global_store = aggregator.aggregate(local_stores, client_scores)
             row = [step_index + 1]
             for client_id in client_ids:
-                row.append(round(correct_counts[client_id] / float(step_index + 1) * 100.0, 6))
+                row.append(round(correct_counts[client_id] / seen[client_id] * 100.0, 6))
             accuracy_rows.append(row)
 
     columns = ["step", *client_ids]
     results = pd.DataFrame(accuracy_rows, columns=columns)
     filename = f"{hostname}_{dataset}_{client_count}_{max_clusters}_{run_type.lower()}.csv"
-    results.to_csv(result_file(output_dir, "fed", filename), index=False)
+    output = result_file(output_dir, "fed", filename)
+    summary = {
+        **(metadata or {}),
+        "mode": run_type,
+        "evaluated": sum(seen.values()),
+        "correct": sum(correct_counts.values()),
+        "accuracy_pct": 100 * sum(correct_counts.values()) / sum(seen.values()),
+        "per_client": {
+            cid: {
+                "evaluated": seen[cid],
+                "correct": correct_counts[cid],
+                "mean_distance_uncertainty": uncertainty_sum[cid] / seen[cid],
+            }
+            for cid in client_ids
+        },
+    }
+    results.to_csv(output, index=False)
+    output.with_suffix(".json").write_text(
+        json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    print(f"Evaluated {summary['evaluated']} samples, accuracy={summary['accuracy_pct']:.3f}%")
+    print(f"Results: {output}")
 
     if config.enable_component_tracking and accuracy_rows:
         mean_accuracy = float(np.mean(accuracy_rows[-1][1:]))
@@ -157,8 +179,30 @@ def run_stream(
 
 def run(run_type: str, args) -> MicroClusterStore:
     """Load data, initialize clients, and run the requested mode."""
-    feature_count = DATASET_FEATURES.get(args.dataset, args.features)
-    data = normalize_labels(load_dataset(args.data_dir, args.dataset, feature_count))
+    expected = args.features if args.features is not None else DATASET_FEATURES.get(args.dataset)
+    if args.dataset == "demo":
+        rng = np.random.default_rng(args.seed)
+        x = rng.normal(size=(601, 2))
+        boundary = np.linspace(0, np.pi, len(x))
+        y = x[:, 0] * np.cos(boundary) + x[:, 1] * np.sin(boundary) > 0
+        raw = np.column_stack([x, y])
+    elif args.dataset == "digits64":
+        from sklearn.datasets import load_digits
+        x, y = load_digits(return_X_y=True)
+        raw = np.column_stack([x, y])
+    else:
+        raw = load_dataset(args.data_dir, args.dataset, expected)
+    feature_count = raw.shape[1] - 1
+    if expected is not None and feature_count != expected:
+        raise ValueError(f"Expected {expected} features, found {feature_count}")
+    metadata = {
+        "dataset": args.dataset, "rows": len(raw), "features": feature_count,
+        "array_sha256": hashlib.sha256(np.ascontiguousarray(raw, dtype="<f8")).hexdigest(),
+        "parameters": {k: v for k, v in vars(args).items() if k not in ("data_dir", "output_dir")},
+        "versions": {"python": platform.python_version(), "numpy": np.__version__,
+                     "pandas": pd.__version__, "scikit-learn": sklearn.__version__},
+    }
+    data = normalize_labels(raw)
     clients_data, _ = stream_client_data(data, num_clients=args.clients)
     stream_data, proto_data = client_pro_streams(clients_data, init_percent=args.percent_init)
 
@@ -172,15 +216,21 @@ def run(run_type: str, args) -> MicroClusterStore:
     config.adaptation_frequency = int(args.adaptation_frequency)
     config.enable_prototype_learning = bool(args.enable_prototype_learning)
     config.enable_component_tracking = bool(args.enable_component_tracking)
-    config.component_mode = args.component_mode
+    config.component_mode = args.component_mode or "full"
     config.prototype_quality_threshold = float(args.prototype_quality_threshold)
 
-    if run_type != "AdaptiveStreamFL":
+    if run_type != "AdaptiveStreamFL" or not args.adaptive_mode:
         apply_component_mode(config, "baseline")
         config.adaptive_mode = False
-    elif config.enable_component_tracking:
+    elif args.component_mode is not None:
         apply_component_mode(config, config.component_mode)
 
+    metadata["initialized"] = sum(map(len, proto_data.values()))
+    metadata["effective"] = {
+        "dynamic_k": config.dynamic_k_adjustment,
+        "adaptive_radius": config.enable_prototype_learning,
+        "uncertainty_feedback": config.enable_uncertainty_quantification,
+    }
     local_stores = initialize_client_stores(
         proto_data=proto_data,
         feature_count=feature_count,
@@ -190,10 +240,10 @@ def run(run_type: str, args) -> MicroClusterStore:
         seed=args.seed,
     )
 
-    print("AdaptiveStreamFL reference runner")
+    print("AdaptiveStreamFL stream evaluation")
     print(f"dataset={args.dataset}, clients={args.clients}, mode={run_type}")
     print(f"adaptive_mode={on_off(config.adaptive_mode)}, dynamic_k={on_off(config.dynamic_k_adjustment)}")
-    print(f"prototype_learning={on_off(config.enable_prototype_learning)}, uncertainty={on_off(config.enable_uncertainty_quantification)}")
+    print(f"prototype_learning={on_off(config.enable_prototype_learning)}, uncertainty_feedback={on_off(config.enable_uncertainty_quantification)}")
 
     return run_stream(
         stream_data=stream_data,
@@ -207,6 +257,7 @@ def run(run_type: str, args) -> MicroClusterStore:
         reporting_interval=args.reporting_interval,
         config=config,
         run_type=run_type,
+        metadata=metadata,
     )
 
 

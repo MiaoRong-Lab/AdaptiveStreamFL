@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import collections
-import random
 from pathlib import Path
 
 import numpy as np
@@ -18,16 +17,17 @@ def load_dataset(data_dir, dataset_name, expected_features=None):
             "Use --data_dir to point to prepared .npy files."
         )
 
-    data = np.load(data_path)
-    print(data.shape)
-
+    data = np.load(data_path, allow_pickle=False)
+    if data.ndim != 2 or not len(data) or data.shape[1] < 2:
+        raise ValueError("Expected a nonempty 2D array with features and a final label column")
+    if data.dtype.kind not in "biuf" or not np.isfinite(data).all():
+        raise ValueError("Features and labels must be finite real numbers")
     if expected_features is not None and data.shape[1] - 1 != expected_features:
-        print(
-            f"[warning] Dataset feature count mismatch: "
-            f"expected {expected_features}, got {data.shape[1] - 1}"
+        raise ValueError(
+            f"Dataset feature count mismatch: expected {expected_features}, got {data.shape[1] - 1}. "
+            "Check preprocessing or set --features explicitly."
         )
-
-    return np.asarray(data).astype(float)
+    return data.astype(float, copy=False)
 
 
 def initial_class_data(data, init_percent, label_index):
@@ -55,52 +55,37 @@ def partition_by_class(initial_load, label_index):
 def stream_slice(data, init_percent):
     """Return the stream portion after the initial prototype slice."""
     initial_size = int(init_percent * len(data))
-    stream_load = data[initial_size + 1 : len(data) + 1, :]
-    print(stream_load.shape)
-    return stream_load
+    return data[initial_size:]
 
 
 def client_data_random(data, num_clients=10, client_initial="c"):
     """Randomly shard data into client partitions."""
-    client_names = ["{}_{}".format(client_initial, i + 1) for i in range(num_clients)]
-    random.shuffle(data)
-    size = len(data) // num_clients
-    shards = [data[i : i + size] for i in range(0, size * num_clients, size)]
-    assert len(shards) == len(client_names)
-    return {client_names[i]: shards[i] for i in range(len(client_names))}, client_names
+    return stream_client_data(np.random.permutation(data), num_clients, client_initial)
 
 
 def stream_client_data(data, num_clients=10, client_initial="c"):
-    """Round-robin stream data into client partitions."""
-    order_dict = collections.OrderedDict()
-    client_names = ["{}_{}".format(client_initial, i + 1) for i in range(num_clients)]
-    shards = [[] for _ in range(0, num_clients)]
-
-    counter_check = 0
-    for i in range(0, len(data), 1):
-        shards[counter_check].append(data[i])
-        counter_check = counter_check + 1
-
-        if (i + 1) % num_clients == 0:
-            counter_check = 0
-
-    assert len(shards) == len(client_names)
-
-    for i in range(len(client_names)):
-        order_dict[client_names[i]] = np.asarray(shards[i])
-
-    return order_dict, client_names
+    """Preserve order and keep the final incomplete round."""
+    if not 1 <= num_clients <= len(data):
+        raise ValueError("clients must be between 1 and the number of samples")
+    names = [f"{client_initial}_{i + 1}" for i in range(num_clients)]
+    return collections.OrderedDict(
+        (name, data[i::num_clients]) for i, name in enumerate(names)
+    ), names
 
 
 def client_pro_streams(clients_data, init_percent):
     """Split each client's partition into prototype and stream samples."""
+    if not 0 < init_percent < 1:
+        raise ValueError("percent_init must be strictly between 0 and 1")
     proto_data = collections.OrderedDict()
     stream_data = collections.OrderedDict()
 
     for client_key in clients_data.keys():
         client_records = len(clients_data[client_key])
         client_init = int(init_percent * client_records)
+        if not 0 < client_init < client_records:
+            raise ValueError(f"{client_key}: need at least one initial and one evaluation sample")
         proto_data[client_key] = clients_data[client_key][0:client_init, :]
-        stream_data[client_key] = clients_data[client_key][client_init + 1 : client_records + 1, :]
+        stream_data[client_key] = clients_data[client_key][client_init:]
 
     return stream_data, proto_data

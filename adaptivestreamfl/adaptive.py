@@ -86,6 +86,7 @@ class AdaptivePrototypeLearner:
 
         chosen = int(max(1, min(chosen, max(1, cluster_count))))
         self.config.current_best_k = chosen
+        del self.k_history[:-499]
         self.k_history.append(chosen)
         return chosen
 
@@ -103,6 +104,7 @@ class AdaptivePrototypeLearner:
             multiplier -= 0.15
 
         multiplier = float(max(0.6, min(1.8, multiplier)))
+        del self.radius_history[:-499]
         self.radius_history.append(multiplier)
         return multiplier
 
@@ -139,7 +141,9 @@ class PrototypeAggregator:
         weighted_clusters: list[tuple[float, MicroCluster]] = []
         for client_id, store in client_stores.items():
             accuracy, uncertainty = client_scores.get(client_id, (0.0, 1.0))
-            weight = learner.aggregation_weight(accuracy, uncertainty, len(store))
+            weight = 1.0
+            if self.config.adaptive_mode and self.config.enable_uncertainty_quantification:
+                weight = learner.aggregation_weight(accuracy, uncertainty, len(store))
             for cluster in store.top_clusters(max(1, self.max_clusters // max(1, len(client_stores)))):
                 copied = cluster.copy()
                 copied.reliability *= weight

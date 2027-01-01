@@ -42,13 +42,15 @@ def apply_component_mode(config, mode):
 
 
 def args_parser(argv=None):
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument(
         "--dataset",
         type=str,
         default="covtype",
         choices=[
             "covtype",
+            "demo",
+            "digits64",
             "kddcup99",
             "mnist",
             "adult",
@@ -62,7 +64,7 @@ def args_parser(argv=None):
     parser.add_argument("--clients", type=int, default=10, help="Number of clients")
     parser.add_argument("--max_mc", type=int, default=200, help="Max client micro-clusters")
     parser.add_argument("--global_mc", type=int, default=1000, help="Max global micro-clusters")
-    parser.add_argument("--features", type=int, default=54, help="Number of dataset features")
+    parser.add_argument("--features", type=int, default=None, help="Override expected number of features")
     parser.add_argument("--decay_rate", type=float, default=0.00002, help="Decay rate")
     parser.add_argument("--local_init", type=int, default=50, help="Local initial clusters")
     parser.add_argument("--reporting_interval", type=int, default=1000, help="Reporting interval")
@@ -107,7 +109,15 @@ def args_parser(argv=None):
     parser.add_argument("--performance_monitoring", type=str2bool, default=True, const=True, nargs="?", help=argparse.SUPPRESS)
     parser.add_argument("--adaptation_frequency", type=int, default=100, help=argparse.SUPPRESS)
     parser.add_argument("--enable_component_tracking", type=str2bool, default=False, const=True, nargs="?", help=argparse.SUPPRESS)
-    parser.add_argument("--component_mode", choices=["baseline", "k_only", "prototype_only", "full"], default="full", help=argparse.SUPPRESS)
+    parser.add_argument("--component_mode", choices=["baseline", "k_only", "prototype_only", "full"], default=None, help="Select a component preset independently of tracking")
     parser.add_argument("--prototype_quality_threshold", type=float, default=0.8, help=argparse.SUPPRESS)
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    for key in ("clients", "max_mc", "global_mc", "local_init", "reporting_interval", "features"):
+        if getattr(args, key) is not None and getattr(args, key) <= 0:
+            parser.error(f"--{key} must be positive")
+    if not 0 < args.percent_init < 1 or not 0 <= args.min_accuracy_threshold <= 1:
+        parser.error("Expected 0 < percent_init < 1 and 0 <= min_accuracy_threshold <= 1")
+    if not 0 <= args.decay_rate < float("inf") or not 0 <= args.seed < 2**32 - args.clients:
+        parser.error("Use a finite nonnegative decay rate and a valid nonnegative seed")
+    return args
