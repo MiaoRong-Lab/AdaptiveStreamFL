@@ -95,12 +95,13 @@ def args_parser(argv=None):
         help="Enable adaptive prototype learning",
     )
 
+    parser.add_argument("--weight_const", type=float, default=0.6, help="Online eviction threshold")
+
     # Legacy options accepted for older command lines. They are parsed but not
     # used by the clean reference implementation.
     parser.add_argument("--global_init", type=int, default=50, help=argparse.SUPPRESS)
     parser.add_argument("--initial_stream_size", type=int, default=1000, help=argparse.SUPPRESS)
     parser.add_argument("--client_initial_size", type=int, default=500, help=argparse.SUPPRESS)
-    parser.add_argument("--weight_const", type=float, default=0.6, help=argparse.SUPPRESS)
     parser.add_argument("--skip_validation", type=str2bool, default=False, const=True, nargs="?", help=argparse.SUPPRESS)
     parser.add_argument("--smart_cluster_merge", type=str2bool, default=True, const=True, nargs="?", help=argparse.SUPPRESS)
     parser.add_argument("--adaptive_weight_balance", type=str2bool, default=True, const=True, nargs="?", help=argparse.SUPPRESS)
@@ -110,4 +111,23 @@ def args_parser(argv=None):
     parser.add_argument("--component_mode", choices=["baseline", "k_only", "prototype_only", "full"], default="full", help=argparse.SUPPRESS)
     parser.add_argument("--prototype_quality_threshold", type=float, default=0.8, help=argparse.SUPPRESS)
 
-    return parser.parse_args(argv)
+    parser.add_argument("--engine", choices=["online", "weighted"], default="online")
+    parser.add_argument("--aggregation_interval", type=int, default=None,
+                        help="Rounds per server synchronization, independent of CSV reporting")
+    parser.add_argument("--bayes", action="store_true",
+                        help="Experimental Beta-Bernoulli distance adjustment (online only)")
+    args = parser.parse_args(argv)
+    if args.run_type == "FedStream":
+        args.engine = "weighted"
+    if args.aggregation_interval is None:
+        args.aggregation_interval = 1 if args.engine == "online" else 1000
+    if min(args.clients, args.local_init, args.max_mc, args.global_mc,
+           args.reporting_interval, args.aggregation_interval) < 1:
+        parser.error("Counts and intervals must be positive")
+    if not 0 < args.percent_init < 1 or not 0 <= args.decay_rate < float("inf"):
+        parser.error("Require 0 < percent_init < 1 and finite nonnegative decay_rate")
+    if not 0 <= args.weight_const <= 1:
+        parser.error("weight_const must be in [0, 1]")
+    if args.bayes and (args.engine != "online" or not args.adaptive_mode):
+        parser.error("--bayes requires adaptive online mode")
+    return args

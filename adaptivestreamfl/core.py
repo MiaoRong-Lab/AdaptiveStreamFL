@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-import socket
+import hashlib
+import json
 from collections import deque
 from pathlib import Path
 from typing import Dict, Iterable
 
+from uuid import uuid4
+
 import numpy as np
 import pandas as pd
 
+from . import __version__
 from .adaptive import (
     AdaptiveConfig,
     AdaptivePrototypeLearner,
@@ -20,6 +24,7 @@ from .adaptive import (
 from .cli import apply_component_mode, args_parser
 from .data import client_pro_streams, load_dataset, stream_client_data
 from .microcluster import MicroClusterStore
+from .online import LocalMemory, RecentPrototypes, posterior_mean
 from .runtime import DATASET_FEATURES, configure_standard_streams, on_off, set_random_seed
 
 
@@ -31,15 +36,6 @@ def result_file(output_dir: Path, *parts: str) -> Path:
     path = output_dir.joinpath(*parts)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
-
-
-def normalize_labels(data: np.ndarray) -> np.ndarray:
-    """Return a copy whose label column is encoded as contiguous integers."""
-    normalized = np.asarray(data, dtype=float).copy()
-    labels = normalized[:, -1]
-    unique_labels = {label: idx for idx, label in enumerate(sorted(np.unique(labels)))}
-    normalized[:, -1] = np.array([unique_labels[label] for label in labels], dtype=float)
-    return normalized
 
 
 def initialize_client_stores(
@@ -78,90 +74,111 @@ def run_stream(
     reporting_interval: int,
     config: AdaptiveConfig,
     run_type: str,
-) -> MicroClusterStore:
+    engine="weighted",
+    aggregation_interval=1000,
+    bayes=False,
+    metadata=None,
+    threshold=0.6,
+):
     """Run one federated stream pass and write step-level accuracy CSVs."""
     learner = AdaptivePrototypeLearner(config)
     aggregator = PrototypeAggregator(feature_count, max_clusters=global_max_clusters, config=config)
     global_store = MicroClusterStore(feature_count, max_clusters=global_max_clusters)
-    hostname = socket.gethostname()
+    clients = list(stream_data)
+    max_steps = max(map(len, stream_data.values()))
+    seen = np.zeros(len(clients), dtype=np.int64)
+    hits = np.zeros_like(seen)
+    recent_correct = [deque(maxlen=100) for _ in clients]
+    recent_uncertainty = [deque(maxlen=100) for _ in clients]
+    online = engine == "online"
+    if online:
+        memory = [LocalMemory(local_stores[key]) for key in clients]
+        global_store = RecentPrototypes(global_max_clusters, feature_count)
+    pending = deque(maxlen=global_max_clusters)
+    scores = {}
+    accuracy_rows = []
+    predictions = hashlib.sha256()
+    syncs = 0
 
-    client_ids = list(stream_data.keys())
-    max_steps = min((len(stream_data[client_id]) for client_id in client_ids), default=0)
-    correct_counts = {client_id: 0 for client_id in client_ids}
-    recent_correct = {client_id: deque(maxlen=100) for client_id in client_ids}
-    recent_uncertainty = {client_id: deque(maxlen=100) for client_id in client_ids}
-    accuracy_rows: list[list[float]] = []
-
-    for step_index in range(max_steps):
-        client_scores: Dict[str, tuple[float, float]] = {}
-
-        for client_id in client_ids:
-            sample = stream_data[client_id][step_index]
-            features = sample[:feature_count]
-            label = int(sample[feature_count])
-            local_store = local_stores[client_id]
-
-            local_acc = recent_accuracy(recent_correct[client_id])
-            local_uncertainty = mean_or_default(recent_uncertainty[client_id], default=0.0)
-
-            if run_type == "AdaptiveStreamFL" and config.adaptive_mode:
-                prediction_store = combine_stores(
-                    feature_count,
-                    local_store,
-                    global_store if len(global_store) else None,
-                    max_clusters=max_clusters + global_max_clusters,
-                )
-                k_value = learner.select_k(local_acc, local_uncertainty, len(prediction_store))
-                radius_multiplier = learner.radius_multiplier(local_acc, local_uncertainty)
+    for step in range(1, max_steps + 1):
+        for i, key in enumerate(clients):
+            if step > len(stream_data[key]):
+                continue
+            sample = stream_data[key][step - 1]
+            point = sample[:feature_count]
+            acc = recent_accuracy(recent_correct[i])
+            unc = mean_or_default(recent_uncertainty[i])
+            scale = learner.radius_multiplier(acc, unc)
+            if online:
+                local = memory[i]
+                k = learner.select_k(acc, unc, local.size)
+                candidate, distance, uncertainty, neighbors = local.query(point, k)
+                prediction, shared_index = global_store.predict(point, i, candidate, distance)
             else:
-                prediction_store = local_store if not len(global_store) else combine_stores(
-                    feature_count,
-                    local_store,
-                    global_store,
-                    max_clusters=max_clusters + global_max_clusters,
-                )
-                k_value = 1
-                radius_multiplier = 1.0
+                local = local_stores[key]
+                store = combine_stores(feature_count, local, global_store,
+                                       max_clusters + global_max_clusters)
+                k = learner.select_k(acc, unc, len(store))
+                prediction, uncertainty = store.predict(point, k=k)
 
-            prediction, uncertainty = prediction_store.predict(features, k=k_value)
-            is_correct = int(prediction == label)
-            correct_counts[client_id] += is_correct
-            recent_correct[client_id].append(is_correct)
-            recent_uncertainty[client_id].append(uncertainty)
-            learner.remember_uncertainty(uncertainty)
+            # Freeze the prediction before exposing the current target.
+            predictions.update(f"{step},{i},{prediction}\n".encode())
+            label = int(sample[feature_count])
+            correct = int(prediction == label)
+            hits[i] += correct
+            seen[i] += 1
+            recent_correct[i].append(correct)
+            recent_uncertainty[i].append(uncertainty)
+            scores[key] = (hits[i] / seen[i], uncertainty)
+            if online:
+                if shared_index is not None and not correct:
+                    global_store.rejected.add(shared_index)
+                if local.learn(point, label, step, neighbors, distance, scale, threshold):
+                    pending.append((i, point.copy(), label))
+            else:
+                local.learn(point, label, timestamp=step, radius_multiplier=scale)
+                local.decay_reliability(current_time=step)
 
-            local_store.learn(features, label, timestamp=step_index, radius_multiplier=radius_multiplier)
-            local_store.decay_reliability(current_time=step_index)
+        if step % aggregation_interval == 0:
+            syncs += 1
+            if online:
+                quality = posterior_mean(hits, seen) if bayes else None
+                global_store.sync(pending, quality)
+                pending.clear()
+            else:
+                global_store = aggregator.aggregate(local_stores, scores)
 
-            cumulative_accuracy = correct_counts[client_id] / float(step_index + 1)
-            client_scores[client_id] = (cumulative_accuracy, uncertainty)
+        if step % reporting_interval == 0 or step == max_steps:
+            accuracy_rows.append([step, *np.round(100.0 * hits / seen, 6)])
 
-        if (step_index + 1) % max(1, reporting_interval) == 0 or step_index + 1 == max_steps:
-            global_store = aggregator.aggregate(local_stores, client_scores)
-            row = [step_index + 1]
-            for client_id in client_ids:
-                row.append(round(correct_counts[client_id] / float(step_index + 1) * 100.0, 6))
-            accuracy_rows.append(row)
-
-    columns = ["step", *client_ids]
-    results = pd.DataFrame(accuracy_rows, columns=columns)
-    filename = f"{hostname}_{dataset}_{client_count}_{max_clusters}_{run_type.lower()}.csv"
-    results.to_csv(result_file(output_dir, "fed", filename), index=False)
-
+    # Give every invocation its own artifact pair, including repeated seeds.
+    stem = f"{dataset}_{client_count}_{max_clusters}_{run_type.lower()}_{engine}_{uuid4().hex}"
+    path = result_file(output_dir, "fed", stem + ".csv")
+    pd.DataFrame(accuracy_rows, columns=["step", *clients]).to_csv(path, index=False)
+    summary = dict(metadata or {})
+    summary.update(engine=engine, bayes=bayes, synchronizations=syncs,
+                   evaluated=int(seen.sum()), correct=int(hits.sum()),
+                   accuracy_pct=float(100 * hits.sum() / seen.sum()),
+                   client_counts=seen.tolist(), client_correct=hits.tolist(),
+                   prediction_sha256=predictions.hexdigest())
+    path.with_suffix(".json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf8")
+    print(f"{summary['correct']}/{summary['evaluated']} ({summary['accuracy_pct']:.4f}%) {path}")
     if config.enable_component_tracking and accuracy_rows:
-        mean_accuracy = float(np.mean(accuracy_rows[-1][1:]))
+        mean_accuracy = summary["accuracy_pct"]
         config.record_component_metric(f"{config.component_mode}_performance", mean_accuracy)
 
     return global_store
 
 
-def run(run_type: str, args) -> MicroClusterStore:
+def run(run_type: str, args):
     """Load data, initialize clients, and run the requested mode."""
     feature_count = DATASET_FEATURES.get(args.dataset, args.features)
-    data = normalize_labels(load_dataset(args.data_dir, args.dataset, feature_count))
+    data = load_dataset(args.data_dir, args.dataset, feature_count)
     clients_data, _ = stream_client_data(data, num_clients=args.clients)
     stream_data, proto_data = client_pro_streams(clients_data, init_percent=args.percent_init)
 
+    if any(not len(x) for x in proto_data.values()):
+        raise ValueError("Each client needs warm-up data. Increase percent_init or reduce clients.")
     config = AdaptiveConfig()
     config.adaptive_mode = bool(args.adaptive_mode and run_type == "AdaptiveStreamFL")
     config.dynamic_k_adjustment = bool(args.dynamic_k_adjustment)
@@ -178,7 +195,7 @@ def run(run_type: str, args) -> MicroClusterStore:
     if run_type != "AdaptiveStreamFL":
         apply_component_mode(config, "baseline")
         config.adaptive_mode = False
-    elif config.enable_component_tracking:
+    elif config.component_mode != "full":
         apply_component_mode(config, config.component_mode)
 
     local_stores = initialize_client_stores(
@@ -190,7 +207,7 @@ def run(run_type: str, args) -> MicroClusterStore:
         seed=args.seed,
     )
 
-    print("AdaptiveStreamFL reference runner")
+    print(f"AdaptiveStreamFL {__version__} | {args.engine} | bayes={args.bayes}")
     print(f"dataset={args.dataset}, clients={args.clients}, mode={run_type}")
     print(f"adaptive_mode={on_off(config.adaptive_mode)}, dynamic_k={on_off(config.dynamic_k_adjustment)}")
     print(f"prototype_learning={on_off(config.enable_prototype_learning)}, uncertainty={on_off(config.enable_uncertainty_quantification)}")
@@ -207,6 +224,16 @@ def run(run_type: str, args) -> MicroClusterStore:
         reporting_interval=args.reporting_interval,
         config=config,
         run_type=run_type,
+        engine=args.engine,
+        aggregation_interval=args.aggregation_interval,
+        bayes=args.bayes,
+        threshold=args.weight_const,
+        metadata={
+            "version": __version__,
+            "parameters": {k: v for k, v in vars(args).items() if not k.endswith("_dir")},
+            "matrix_sha256": hashlib.sha256(np.ascontiguousarray(data, dtype="<f8")).hexdigest(),
+            "warmup": sum(map(len, proto_data.values())),
+        },
     )
 
 

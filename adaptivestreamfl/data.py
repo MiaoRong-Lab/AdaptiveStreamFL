@@ -19,13 +19,13 @@ def load_dataset(data_dir, dataset_name, expected_features=None):
         )
 
     data = np.load(data_path)
-    print(data.shape)
+    if data.ndim != 2 or not len(data) or not np.isfinite(data).all():
+        raise ValueError("Expected a finite, non-empty matrix")
+    if not np.equal(data[:, -1], np.floor(data[:, -1])).all():
+        raise ValueError("Expected integer class labels")
 
     if expected_features is not None and data.shape[1] - 1 != expected_features:
-        print(
-            f"[warning] Dataset feature count mismatch: "
-            f"expected {expected_features}, got {data.shape[1] - 1}"
-        )
+        raise ValueError(f"Expected {expected_features} features and one label column")
 
     return np.asarray(data).astype(float)
 
@@ -55,7 +55,7 @@ def partition_by_class(initial_load, label_index):
 def stream_slice(data, init_percent):
     """Return the stream portion after the initial prototype slice."""
     initial_size = int(init_percent * len(data))
-    stream_load = data[initial_size + 1 : len(data) + 1, :]
+    stream_load = data[initial_size:, :]
     print(stream_load.shape)
     return stream_load
 
@@ -63,33 +63,17 @@ def stream_slice(data, init_percent):
 def client_data_random(data, num_clients=10, client_initial="c"):
     """Randomly shard data into client partitions."""
     client_names = ["{}_{}".format(client_initial, i + 1) for i in range(num_clients)]
-    random.shuffle(data)
-    size = len(data) // num_clients
-    shards = [data[i : i + size] for i in range(0, size * num_clients, size)]
-    assert len(shards) == len(client_names)
-    return {client_names[i]: shards[i] for i in range(len(client_names))}, client_names
+    order = random.sample(range(len(data)), len(data))
+    shards = np.array_split(np.asarray(data)[order], num_clients)
+    return dict(zip(client_names, shards)), client_names
 
 
 def stream_client_data(data, num_clients=10, client_initial="c"):
-    """Round-robin stream data into client partitions."""
-    order_dict = collections.OrderedDict()
-    client_names = ["{}_{}".format(client_initial, i + 1) for i in range(num_clients)]
-    shards = [[] for _ in range(0, num_clients)]
-
-    counter_check = 0
-    for i in range(0, len(data), 1):
-        shards[counter_check].append(data[i])
-        counter_check = counter_check + 1
-
-        if (i + 1) % num_clients == 0:
-            counter_check = 0
-
-    assert len(shards) == len(client_names)
-
-    for i in range(len(client_names)):
-        order_dict[client_names[i]] = np.asarray(shards[i])
-
-    return order_dict, client_names
+    """Round-robin assignment without truncating a remainder."""
+    if not 1 <= num_clients <= len(data):
+        raise ValueError("Client count must be between one and the number of rows")
+    names = [f"{client_initial}_{i+1}" for i in range(num_clients)]
+    return {name: data[i::num_clients] for i, name in enumerate(names)}, names
 
 
 def client_pro_streams(clients_data, init_percent):
@@ -101,6 +85,6 @@ def client_pro_streams(clients_data, init_percent):
         client_records = len(clients_data[client_key])
         client_init = int(init_percent * client_records)
         proto_data[client_key] = clients_data[client_key][0:client_init, :]
-        stream_data[client_key] = clients_data[client_key][client_init + 1 : client_records + 1, :]
+        stream_data[client_key] = clients_data[client_key][client_init:, :]
 
     return stream_data, proto_data

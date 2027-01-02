@@ -1,127 +1,79 @@
 # AdaptiveStreamFL
 
-Reference implementation for:
+Online classification for federated data streams. Each client predicts before learning from the current label. Run the same stream with and without experimental Bayesian weighting.
+
+**Related publication**
 
 > Xiong, T.; Zhang, C.; Rong, M.; Gong, D. W.; Yang, S. X.  
 > **AdaptiveStreamFL: A Bayesian-enhanced multi-scale federated learning framework for dynamic data streams with uncertainty quantification.**  
 > *Expert Systems with Applications*, 299, 129882, 2026.  
 > DOI: [10.1016/j.eswa.2025.129882](https://doi.org/10.1016/j.eswa.2025.129882)
 
-AdaptiveStreamFL extends prototype-based federated stream learning with adaptive
-K-neighbor selection, multi-scale prototype learning, uncertainty-aware
-aggregation, and uncertainty-aware decision mechanisms for dynamic data streams.
+## What this repository runs
 
-## Repository Status
+The maintained implementation uses bounded local prototype memories and a shared
+cache in a single-process simulator. It supports adaptive neighborhoods, feedback
+on prototype reliability and an optional Beta-Bernoulli adjustment. The latter
+is a new experiment. This code does not reconstruct the exact training scripts,
+multi-scale hierarchy or numerical results of the publication.
 
-This repository provides an independent reference implementation of the
-AdaptiveStreamFL paper code. The implementation is organized as a Python package
-with a backward-compatible command-line wrapper.
+## Quick start
 
-The project is released under the MIT License. FedStream is cited as related
-research and as a baseline context; this repository does not include FedStream
-source files. See `THIRD_PARTY_NOTICES.md`.
-
-## Installation
-
-Python 3.8 or newer is recommended.
+With Python 3.12 and a virtual environment, install dependencies and run the
+synthetic tests. No dataset download is needed for the tests.
 
 ```bash
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-Editable package installation is also supported:
-
-```bash
-pip install -e .
-```
-
-The dependency file is intentionally named `requirements.txt`, following the
-standard Python convention.
-
-## Data
-
-Prepared datasets are expected as `.npy` files whose last column is the class
-label.
-
-Default location:
-
-```text
-dataset/
-```
-
-Common dataset filenames used by the command-line examples are:
-
-- `covtype.npy`
-- `electricity.npy`
-- `occupancy.npy`
-- `shuttle.npy`
-- `kddcup99.npy`
-
-Large raw or converted datasets should normally not be committed to Git. Prepare
-benchmark datasets from their original sources, record the preprocessing steps,
-and publish large artifacts via a release archive or an external data repository
-when redistribution is permitted.
-
-Dataset source links and preparation notes are listed in `dataset/README.md`.
-
-## Quick Start
-
-Run AdaptiveStreamFL:
-
-```bash
-python AdaptiveStreamFL.py --dataset covtype --clients 3 --max_mc 100 --reporting_interval 50
-```
-
-Equivalent package-style entry point:
-
-```bash
-python -m adaptivestreamfl --dataset covtype --clients 3 --max_mc 100
-```
-
-Use custom data and output directories:
-
-```bash
-python AdaptiveStreamFL.py ^
-  --dataset covtype ^
-  --clients 3 ^
-  --data_dir dataset ^
-  --output_dir results ^
-  --seed 42
-```
-
-Run the FedStream-style baseline mode exposed by this codebase:
-
-```bash
-python AdaptiveStreamFL.py --run_type FedStream --dataset covtype --clients 3
-```
-
-## Tests
-
-Run the built-in smoke tests:
-
-```bash
+python -m pip install -r requirements.txt
 python -m unittest discover -s tests
 ```
 
-The tests create a tiny synthetic dataset in a temporary directory and verify
-that both the FedStream baseline mode and AdaptiveStreamFL mode produce result
-CSVs.
+Download the [UCI Occupancy Detection archive](https://archive.ics.uci.edu/dataset/357/occupancy+detection).
+From the repository root, point the converter at your local ZIP. It refuses to
+overwrite existing data.
 
-## Project Layout
-
-```text
-AdaptiveStreamFL.py                  Backward-compatible CLI wrapper
-adaptivestreamfl/adaptive.py         AdaptiveStreamFL adaptive components
-adaptivestreamfl/cli.py              Command-line argument handling
-adaptivestreamfl/core.py             Main training runner
-adaptivestreamfl/data.py             Dataset loading and stream partitioning
-adaptivestreamfl/microcluster.py     Micro-cluster data structure
-adaptivestreamfl/runtime.py          Runtime constants and small utilities
-results/                             Generated outputs, ignored by Git
-dataset/                             Local datasets, large files ignored by Git
+```bash
+python scripts/prepare_occupancy.py occupancy+detection.zip
+python -m adaptivestreamfl --dataset occupancy --clients 10 --seed 42
+python -m adaptivestreamfl --dataset occupancy --clients 10 --seed 42 --bayes
 ```
+
+Each run saves a per-client CSV and a JSON summary under `results/fed/`.
+Use `accuracy_pct` in the JSON for the total number correct divided by the
+number evaluated, including uneven tails. The JSON includes counts, settings,
+and SHA-256 fingerprints of the matrix and prediction sequence.
+
+## Occupancy benchmark
+
+Mean accuracy over seeds 0, 1 and 42. All rows after client warm-up are scored.
+These are development checks for this version. The data order was chosen for
+compatibility with an existing experiment and is not chronological.
+
+| Clients | Scored | Default | With --bayes |
+| ---: | ---: | ---: | ---: |
+| 10 | 18,510 | 98.302% | 98.325% |
+| 20 | 18,520 | 97.824% | 97.824% |
+| 30 | 18,520 | 97.565% | 97.559% |
+
+The adjustment showed no consistent gain and is off by default. See the
+[protocol](docs/evaluation.md) and [18 run records](docs/occupancy.csv).
+Run all pairs with `python scripts/benchmark.py --output results-check.csv`.
+
+## Choosing a mode
+
+- `--engine online` is the new default. Synchronization occurs after every round.
+- `--engine weighted` retains the earlier weighted vote with corrected accounting.
+  `--run_type FedStream` selects the package's weighted baseline with adaptive
+  controls disabled. Both default to synchronization every 1,000 rounds.
+- `--aggregation_interval` sets synchronization independently of
+  `--reporting_interval`, which controls CSV frequency only.
+- `python AdaptiveStreamFL.py` accepts the same arguments. For older experiments
+  see the [migration notes](CHANGELOG.md) and [dataset guide](dataset/README.md).
+
+The simulator can share individual labeled points as new prototypes. It offers
+no privacy guarantee. Use only data suitable for this simulation.
+
+This project uses the MIT license. See [third-party notices](THIRD_PARTY_NOTICES.md)
+for the FedStream attribution and implementation scope.
 
 ## Citation
 

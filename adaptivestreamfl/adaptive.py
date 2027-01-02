@@ -46,11 +46,10 @@ class AdaptiveConfig:
             }
         self.experiment_metadata = {
             "algorithm_name": "AdaptiveStreamFL",
-            "version": "0.1.0",
-            "method_family": "Bayesian adaptive prototype learning",
+            "method_family": "Online prototype learning",
             "key_components": [
                 "dynamic_k_selection",
-                "multi_scale_prototype_memory",
+                "adaptive_radius",
                 "uncertainty_weighted_aggregation",
             ],
         }
