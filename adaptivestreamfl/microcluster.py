@@ -27,6 +27,7 @@ class MicroCluster:
     weight: float
     last_update: int = 0
     reliability: float = 1.0
+    last_decay: int = 0
 
     @classmethod
     def from_points(cls, points: np.ndarray, label: int, timestamp: int = 0) -> "MicroCluster":
@@ -64,7 +65,8 @@ class MicroCluster:
         self.reliability += 1.0
 
     def decay(self, current_time: int, decay_rate: float) -> None:
-        age = max(0, current_time - self.last_update)
+        age = max(0, current_time - max(self.last_decay, self.last_update))
+        self.last_decay = max(self.last_decay, current_time)
         self.reliability *= 2 ** (-decay_rate * age)
 
     def copy(self) -> "MicroCluster":
@@ -75,6 +77,7 @@ class MicroCluster:
             weight=float(self.weight),
             last_update=int(self.last_update),
             reliability=float(self.reliability),
+            last_decay=self.last_decay,
         )
 
 
@@ -109,7 +112,7 @@ class MicroClusterStore:
             class_points = labelled_data[labelled_data[:, -1].astype(int) == label, :-1]
             if class_points.size == 0:
                 continue
-            cluster_count = max(1, min(int(clusters_per_class), class_points.shape[0]))
+            cluster_count = max(1, min(int(clusters_per_class), len(np.unique(class_points, axis=0))))
             if cluster_count == 1:
                 self.add(MicroCluster.from_points(class_points, int(label)))
                 continue
@@ -205,6 +208,7 @@ class MicroClusterStore:
             weight=first.weight + second.weight,
             last_update=max(first.last_update, second.last_update),
             reliability=max(first.reliability, second.reliability),
+            last_decay=max(first.last_decay, second.last_decay),
         )
         for index in sorted(best_pair, reverse=True):
             self.clusters.pop(index)
